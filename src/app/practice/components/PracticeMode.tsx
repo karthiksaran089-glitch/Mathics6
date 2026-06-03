@@ -4,6 +4,7 @@ import Toast from '@/components/ui/Toast';
 import PracticeConfigPhase from './PracticeConfigPhase';
 import PracticeQuestionPhase from './PracticeQuestionPhase';
 import PracticeSummaryPhase from './PracticeSummaryPhase';
+import { createClient } from '@/lib/supabase/client';
 
 export type PracticePhase = 'config' | 'question' | 'feedback' | 'summary';
 
@@ -35,6 +36,74 @@ const DEFAULT_CONFIG: PracticeConfig = {
   difficulty: 'Mixed',
   questionCount: 10,
 };
+
+// Save completed practice session to Supabase and update user profile stats
+async function savePracticeSession(session: PracticeSessionState) {
+  const supabase = createClient();
+  if (!supabase) return;
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return;
+
+  const results = session.results;
+  const correct = results.filter((r) => r.correct === true).length;
+  const incorrect = results.filter((r) => r.correct === false).length;
+  const timeout = results.filter((r) => r.correct === 'timeout').length;
+  const total = results.length;
+  if (total === 0) return;
+
+  const accuracy = Math.round((correct / total) * 100 * 100) / 100;
+  const avgSpeed = Math.round((results.reduce((s, r) => s + r.timeUsed, 0) / total) * 100) / 100;
+  const hintsUsed = results.filter((r) => r.hintUsed).length;
+
+  // Insert practice session record
+  await supabase.from('practice_sessions').insert({
+    user_id: user.id,
+    questions_total: total,
+    questions_correct: correct,
+    questions_incorrect: incorrect,
+    questions_timeout: timeout,
+    accuracy,
+    avg_speed_seconds: avgSpeed,
+    hints_used: hintsUsed,
+    topics_practiced: session.config.selectedTopics,
+    difficulty: session.config.difficulty,
+  });
+
+  // Fetch current profile stats and update
+  const { data: profile } = await supabase
+    .from('user_profiles')
+    .select('total_questions_answered, total_correct, total_incorrect, total_timeout, total_sessions, total_practice_sessions, avg_answer_speed_seconds, daily_streak, longest_streak')
+    .eq('id', user.id)
+    .single();
+
+  if (profile) {
+    const newTotalQ = (profile.total_questions_answered || 0) + total;
+    const newTotalCorrect = (profile.total_correct || 0) + correct;
+    const newTotalIncorrect = (profile.total_incorrect || 0) + incorrect;
+    const newTotalTimeout = (profile.total_timeout || 0) + timeout;
+    const newOverallAccuracy = newTotalQ > 0 ? Math.round((newTotalCorrect / newTotalQ) * 100 * 100) / 100 : 0;
+    const newAvgSpeed = profile.avg_answer_speed_seconds
+      ? Math.round(((Number(profile.avg_answer_speed_seconds) + avgSpeed) / 2) * 100) / 100
+      : avgSpeed;
+
+    // Update streak: increment daily_streak (simple increment; a real streak would check last_played_date)
+    const newStreak = (profile.daily_streak || 0) + 1;
+    const newLongestStreak = Math.max(profile.longest_streak || 0, newStreak);
+
+    await supabase.from('user_profiles').update({
+      total_questions_answered: newTotalQ,
+      total_correct: newTotalCorrect,
+      total_incorrect: newTotalIncorrect,
+      total_timeout: newTotalTimeout,
+      overall_accuracy: newOverallAccuracy,
+      avg_answer_speed_seconds: newAvgSpeed,
+      total_sessions: (profile.total_sessions || 0) + 1,
+      total_practice_sessions: (profile.total_practice_sessions || 0) + 1,
+      daily_streak: newStreak,
+      longest_streak: newLongestStreak,
+    }).eq('id', user.id);
+  }
+}
 
 export default function PracticeModeClient() {
   const [session, setSession] = useState<PracticeSessionState>({
@@ -111,7 +180,12 @@ export default function PracticeModeClient() {
 
   const nextQuestion = () => {
     if (session.currentQuestion >= session.config.questionCount) {
-      setSession((prev) => ({ ...prev, phase: 'summary' }));
+      setSession((prev) => {
+        const finalSession = { ...prev, phase: 'summary' as PracticePhase };
+        // Save practice session to DB
+        savePracticeSession(finalSession);
+        return finalSession;
+      });
     } else {
       setSession((prev) => ({
         ...prev,
@@ -153,7 +227,7 @@ export default function PracticeModeClient() {
               <>
                 <div className="w-px h-4 bg-border" />
                 <span className="text-xs text-muted-foreground font-mono-data">
-                  {session.phase === 'summary' ?'Complete'
+                  {session.phase === 'summary' ? 'Complete'
                     : `Q${session.currentQuestion} / ${session.config.questionCount}`}
                 </span>
               </>

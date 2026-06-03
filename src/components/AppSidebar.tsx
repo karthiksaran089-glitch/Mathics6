@@ -23,6 +23,8 @@ import {
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import Icon from '@/components/ui/AppIcon';
+import { useAuth } from '@/contexts/AuthContext';
+import { useRouter } from 'next/navigation';
 
 
 interface SidebarProps {
@@ -100,9 +102,23 @@ export default function AppSidebar({ collapsed, onToggle, theme, onThemeToggle }
   const pathname = usePathname();
   const [userData, setUserData] = useState<SidebarUserData>(DEFAULT_USER);
   const [mounted, setMounted] = useState(false);
+  const { guestSession, isGuest, signOut, signOutGuest } = useAuth();
+  const router = useRouter();
 
   useEffect(() => {
     setMounted(true);
+
+    // If guest session, show guest name immediately
+    if (isGuest && guestSession) {
+      setUserData({
+        display_name: guestSession.name,
+        rank: 'Guest',
+        lp: 0,
+        daily_streak: 0,
+      });
+      return;
+    }
+
     const loadUser = async () => {
       const supabase = createClient();
       if (!supabase) return;
@@ -123,7 +139,21 @@ export default function AppSidebar({ collapsed, onToggle, theme, onThemeToggle }
       }
     };
     loadUser();
-  }, []);
+  }, [isGuest, guestSession]);
+
+  const handleSignOut = async () => {
+    try {
+      if (isGuest) {
+        signOutGuest();
+      } else {
+        await signOut();
+      }
+    } catch {
+      // fallback: clear local storage and redirect
+      localStorage.removeItem('gm_guest_session');
+    }
+    router.push('/sign-up-login-screen');
+  };
 
   const displayInitial = mounted ? userData.display_name.charAt(0).toUpperCase() : 'U';
   const rankVariant = getRankBadgeVariant(userData.rank);
@@ -295,16 +325,16 @@ export default function AppSidebar({ collapsed, onToggle, theme, onThemeToggle }
         </button>
 
         {/* Sign Out */}
-        <Link
-          href="/sign-up-login-screen"
-          className={`flex items-center gap-3 px-3 py-2.5 rounded-lg text-muted-foreground hover:text-danger hover:bg-danger/10 transition-all duration-150 ${
+        <button
+          onClick={handleSignOut}
+          className={`flex items-center gap-3 px-3 py-2.5 rounded-lg text-muted-foreground hover:text-danger hover:bg-danger/10 transition-all duration-150 w-full ${
             collapsed ? 'justify-center' : ''
           }`}
           title={collapsed ? 'Sign Out' : undefined}
         >
           <LogOut size={18} />
           {!collapsed && <span className="text-sm font-medium">Sign Out</span>}
-        </Link>
+        </button>
       </div>
     </aside>
   );

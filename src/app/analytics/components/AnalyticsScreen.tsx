@@ -84,6 +84,17 @@ interface RankedSession {
   topics_played: string[];
 }
 
+interface PracticeSession {
+  id: string;
+  session_date: string;
+  questions_total: number;
+  questions_correct: number;
+  accuracy: number;
+  avg_speed_seconds: number;
+  topics_practiced: string[];
+  difficulty: string;
+}
+
 // ─── Custom Tooltip ───────────────────────────────────────────────────────────
 
 function CustomTooltip({ active, payload, label }: { active?: boolean; payload?: { value: number }[]; label?: string }) {
@@ -235,6 +246,7 @@ export default function AnalyticsScreen() {
   const [mounted, setMounted] = useState(false);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [rankedSessions, setRankedSessions] = useState<RankedSession[]>([]);
+  const [practiceSessions, setPracticeSessions] = useState<PracticeSession[]>([]);
   const [loadingProfile, setLoadingProfile] = useState(true);
 
   useEffect(() => {
@@ -263,13 +275,24 @@ export default function AnalyticsScreen() {
         .limit(20);
 
       if (sessionsData) setRankedSessions(sessionsData);
+
+      // Load practice sessions (last 20)
+      const { data: practiceData } = await supabase
+        .from('practice_sessions')
+        .select('id, session_date, questions_total, questions_correct, accuracy, avg_speed_seconds, topics_practiced, difficulty')
+        .eq('user_id', user.id)
+        .order('session_date', { ascending: false })
+        .limit(20);
+
+      if (practiceData) setPracticeSessions(practiceData);
+
       setLoadingProfile(false);
     };
     loadData();
   }, []);
 
   // Derive stats from real profile or use defaults
-  const totalLP = profile?.lp ?? 847;
+  const totalLP = profile?.lp ?? 0;
   const rank = getRankForLP(totalLP);
   const nextRank = RANK_TIERS[RANK_TIERS.indexOf(rank) + 1];
   const lpToNext = nextRank ? nextRank.min - totalLP : 0;
@@ -277,43 +300,49 @@ export default function AnalyticsScreen() {
     ? Math.round(((totalLP - rank.min) / (nextRank.min - rank.min)) * 100)
     : 100;
 
-  const overallAccuracy = profile ? Math.round(Number(profile.overall_accuracy) * 10) / 10 : 74;
-  const avgAnswerSpeed = profile ? Math.round(Number(profile.avg_answer_speed_seconds)) : 33;
-  const dailyStreak = profile?.daily_streak ?? 12;
-  const longestStreak = profile?.longest_streak ?? 18;
+  const overallAccuracy = profile ? Math.round(Number(profile.overall_accuracy) * 10) / 10 : 0;
+  const avgAnswerSpeed = profile ? Math.round(Number(profile.avg_answer_speed_seconds)) : 0;
+  const dailyStreak = profile?.daily_streak ?? 0;
+  const longestStreak = profile?.longest_streak ?? 0;
+  const totalProblemsSolved = profile?.total_questions_answered ?? 0;
 
   // Build LP trend from ranked sessions (last 7)
   const lpTrendData = useMemo(() => {
     if (rankedSessions.length === 0) {
       return [
-        { day: 'Mon', lp: 620 }, { day: 'Tue', lp: 655 }, { day: 'Wed', lp: 640 },
-        { day: 'Thu', lp: 710 }, { day: 'Fri', lp: 695 }, { day: 'Sat', lp: 780 },
+        { day: 'Mon', lp: 0 }, { day: 'Tue', lp: 0 }, { day: 'Wed', lp: 0 },
+        { day: 'Thu', lp: 0 }, { day: 'Fri', lp: 0 }, { day: 'Sat', lp: 0 },
         { day: 'Sun', lp: totalLP },
       ];
     }
     const last7 = [...rankedSessions].reverse().slice(-7);
-    return last7.map((s, i) => ({
+    return last7.map((s) => ({
       day: new Date(s.session_date).toLocaleDateString('en-US', { weekday: 'short' }),
       lp: s.lp_after,
     }));
   }, [rankedSessions, totalLP]);
 
-  // Build speed chart from ranked sessions
+  // Build speed chart from all sessions
   const speedData = useMemo(() => {
-    if (rankedSessions.length === 0) {
+    const allSessions = [
+      ...rankedSessions.map((s) => ({ avg_speed_seconds: s.avg_speed_seconds, session_date: s.session_date })),
+      ...practiceSessions.map((s) => ({ avg_speed_seconds: s.avg_speed_seconds, session_date: s.session_date })),
+    ].sort((a, b) => new Date(a.session_date).getTime() - new Date(b.session_date).getTime()).slice(-7);
+
+    if (allSessions.length === 0) {
       return [
-        { session: 'S1', avg: 38 }, { session: 'S2', avg: 42 }, { session: 'S3', avg: 35 },
-        { session: 'S4', avg: 29 }, { session: 'S5', avg: 33 }, { session: 'S6', avg: 27 },
-        { session: 'S7', avg: 31 },
+        { session: 'S1', avg: 0 }, { session: 'S2', avg: 0 }, { session: 'S3', avg: 0 },
+        { session: 'S4', avg: 0 }, { session: 'S5', avg: 0 }, { session: 'S6', avg: 0 },
+        { session: 'S7', avg: 0 },
       ];
     }
-    return [...rankedSessions].reverse().slice(-7).map((s, i) => ({
+    return allSessions.map((s, i) => ({
       session: `S${i + 1}`,
       avg: Math.round(Number(s.avg_speed_seconds)),
     }));
-  }, [rankedSessions]);
+  }, [rankedSessions, practiceSessions]);
 
-  // Session history rows — combine ranked sessions with practice placeholder
+  // Session history rows — combine ranked + practice sessions
   const sessionHistoryRows = useMemo(() => {
     const ranked = rankedSessions.map((s) => ({
       id: s.id,
@@ -329,18 +358,25 @@ export default function AnalyticsScreen() {
       topics: s.topics_played,
     }));
 
-    // If no real data, show static fallback
-    if (ranked.length === 0) {
-      return [
-        { id: 'sh-1', date: '2026-06-01', mode: 'Ranked' as const, questions: 10, correct: 8, accuracy: 80, avgSpeed: 31, lpChange: 42, rankBefore: 'Silver', rankAfter: 'Silver', topics: [] },
-        { id: 'sh-2', date: '2026-05-31', mode: 'Practice' as const, questions: 15, correct: 11, accuracy: 73, avgSpeed: 38, lpChange: 0, rankBefore: 'Silver', rankAfter: 'Silver', topics: [] },
-        { id: 'sh-3', date: '2026-05-30', mode: 'Ranked' as const, questions: 10, correct: 6, accuracy: 60, avgSpeed: 44, lpChange: -18, rankBefore: 'Silver', rankAfter: 'Silver', topics: [] },
-        { id: 'sh-4', date: '2026-05-29', mode: 'Practice' as const, questions: 20, correct: 16, accuracy: 80, avgSpeed: 29, lpChange: 0, rankBefore: 'Silver', rankAfter: 'Silver', topics: [] },
-        { id: 'sh-5', date: '2026-05-28', mode: 'Ranked' as const, questions: 10, correct: 9, accuracy: 90, avgSpeed: 27, lpChange: 55, rankBefore: 'Silver', rankAfter: 'Silver', topics: [] },
-      ];
-    }
-    return ranked;
-  }, [rankedSessions]);
+    const practice = practiceSessions.map((s) => ({
+      id: s.id,
+      date: s.session_date.slice(0, 10),
+      mode: 'Practice' as const,
+      questions: s.questions_total,
+      correct: s.questions_correct,
+      accuracy: Math.round(Number(s.accuracy)),
+      avgSpeed: Math.round(Number(s.avg_speed_seconds)),
+      lpChange: 0,
+      rankBefore: '',
+      rankAfter: '',
+      topics: s.topics_practiced || [],
+    }));
+
+    const combined = [...ranked, ...practice].sort((a, b) => b.date.localeCompare(a.date));
+
+    // If no real data, show empty state (no fake data)
+    return combined;
+  }, [rankedSessions, practiceSessions]);
 
   const filteredSessions = useMemo(() =>
     sessionFilter === 'All' ? sessionHistoryRows : sessionHistoryRows.filter((s) => s.mode === sessionFilter),
@@ -403,8 +439,8 @@ export default function AnalyticsScreen() {
 
       <div className="max-w-screen-xl mx-auto px-4 lg:px-8 py-6 space-y-6">
 
-        {/* ── Row 1: 5 Stat Cards ─────────────────────────────────────────── */}
-        <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
+        {/* ── Row 1: 6 Stat Cards ─────────────────────────────────────────── */}
+        <div className="grid grid-cols-2 lg:grid-cols-6 gap-4">
           {/* Total LP */}
           <div className="card-elevated p-4 lg:col-span-1">
             <div className="flex items-center justify-between mb-3">
@@ -447,20 +483,34 @@ export default function AnalyticsScreen() {
               </span>
             </div>
             <p className="font-mono-data text-3xl font-extrabold text-success">{mounted ? `${overallAccuracy}%` : '—'}</p>
-            <p className="text-xs text-muted-foreground mt-1">Overall Accuracy</p>
+            <p className="text-xs text-muted-foreground mt-1">Accuracy Rate</p>
+          </div>
+
+          {/* Total Problems Solved */}
+          <div className="card-elevated p-4 lg:col-span-1">
+            <div className="flex items-center justify-between mb-3">
+              <div className="w-8 h-8 rounded-lg bg-info/20 flex items-center justify-center">
+                <BookOpen size={15} className="text-info" />
+              </div>
+              <span className="text-[10px] font-semibold text-info flex items-center gap-0.5">
+                <TrendingUp size={10} /> Live
+              </span>
+            </div>
+            <p className="font-mono-data text-3xl font-extrabold text-info">{mounted ? totalProblemsSolved : '—'}</p>
+            <p className="text-xs text-muted-foreground mt-1">Problems Solved</p>
           </div>
 
           {/* Avg Answer Speed */}
           <div className="card-elevated p-4 lg:col-span-1">
             <div className="flex items-center justify-between mb-3">
-              <div className="w-8 h-8 rounded-lg bg-info/20 flex items-center justify-center">
-                <Zap size={15} className="text-info" />
+              <div className="w-8 h-8 rounded-lg bg-warning/20 flex items-center justify-center">
+                <Zap size={15} className="text-warning" />
               </div>
               <span className="text-[10px] font-semibold text-muted-foreground flex items-center gap-0.5">
                 avg/Q
               </span>
             </div>
-            <p className="font-mono-data text-3xl font-extrabold text-info">{mounted ? `${avgAnswerSpeed}s` : '—'}</p>
+            <p className="font-mono-data text-3xl font-extrabold text-warning">{mounted ? `${avgAnswerSpeed}s` : '—'}</p>
             <p className="text-xs text-muted-foreground mt-1">Avg Answer Speed</p>
           </div>
 
@@ -594,7 +644,7 @@ export default function AnalyticsScreen() {
               <div className="flex items-center gap-2">
                 <Activity size={15} className="text-primary" />
                 <h2 className="text-sm font-semibold text-foreground">Session History</h2>
-                {rankedSessions.length > 0 && (
+                {sessionHistoryRows.length > 0 && (
                   <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-success/20 text-success font-semibold">Live</span>
                 )}
               </div>
@@ -605,7 +655,7 @@ export default function AnalyticsScreen() {
                     onClick={() => setSessionFilter(f)}
                     className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors ${
                       sessionFilter === f
-                        ? 'bg-primary/20 text-primary border border-primary/30' :'text-muted-foreground hover:text-foreground hover:bg-muted'
+                        ? 'bg-primary/20 text-primary border border-primary/30' : 'text-muted-foreground hover:text-foreground hover:bg-muted'
                     }`}
                   >
                     {f}
@@ -680,7 +730,7 @@ export default function AnalyticsScreen() {
                   {filteredSessions.length === 0 && (
                     <tr>
                       <td colSpan={7} className="py-8 text-center text-xs text-muted-foreground">
-                        No sessions found. Play a ranked match to see your history here.
+                        No sessions yet. Play a ranked or practice session to see your history here.
                       </td>
                     </tr>
                   )}
@@ -717,12 +767,20 @@ export default function AnalyticsScreen() {
                 <span className="font-mono-data font-bold text-accent">{mounted ? dailyStreak : '—'} days 🔥</span>
               </div>
               <div className="flex items-center justify-between text-xs">
+                <span className="text-muted-foreground">Problems solved</span>
+                <span className="font-mono-data font-bold text-info">{mounted ? totalProblemsSolved : '—'}</span>
+              </div>
+              <div className="flex items-center justify-between text-xs">
                 <span className="text-muted-foreground">Total sessions</span>
-                <span className="font-mono-data font-bold text-foreground">{mounted ? (profile?.total_sessions ?? 47) : '—'}</span>
+                <span className="font-mono-data font-bold text-foreground">{mounted ? (profile?.total_sessions ?? 0) : '—'}</span>
               </div>
               <div className="flex items-center justify-between text-xs">
                 <span className="text-muted-foreground">Ranked sessions</span>
                 <span className="font-mono-data font-bold text-foreground">{mounted ? (profile?.total_ranked_sessions ?? 0) : '—'}</span>
+              </div>
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-muted-foreground">Practice sessions</span>
+                <span className="font-mono-data font-bold text-foreground">{mounted ? (profile?.total_practice_sessions ?? 0) : '—'}</span>
               </div>
               <div className="flex items-center justify-between text-xs">
                 <span className="text-muted-foreground">Best streak</span>

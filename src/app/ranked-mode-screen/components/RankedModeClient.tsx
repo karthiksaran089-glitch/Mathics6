@@ -1,5 +1,5 @@
 'use client';
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useEffect } from 'react';
 import Toast from '@/components/ui/Toast';
 import RankedHeader from './RankedHeader';
 import DraftBanPhase from './DraftBanPhase';
@@ -31,7 +31,7 @@ export interface SessionState {
   baseLP: number;
 }
 
-const INITIAL_LP = 847;
+const FALLBACK_LP = 0;
 
 // Save completed ranked session to Supabase and update user profile stats
 async function saveRankedSession(session: SessionState) {
@@ -115,6 +115,27 @@ async function saveRankedSession(session: SessionState) {
 }
 
 export default function RankedModeClient() {
+  const [userLP, setUserLP] = useState<number>(FALLBACK_LP);
+  const [lpLoaded, setLpLoaded] = useState(false);
+
+  // Load real LP from DB on mount
+  useEffect(() => {
+    const loadLP = async () => {
+      const supabase = createClient();
+      if (!supabase) { setLpLoaded(true); return; }
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) { setLpLoaded(true); return; }
+      const { data } = await supabase
+        .from('user_profiles')
+        .select('lp')
+        .eq('id', user.id)
+        .single();
+      if (data) setUserLP(data.lp ?? FALLBACK_LP);
+      setLpLoaded(true);
+    };
+    loadLP();
+  }, []);
+
   const [session, setSession] = useState<SessionState>({
     phase: 'lobby',
     currentQuestion: 0,
@@ -123,9 +144,20 @@ export default function RankedModeClient() {
     selectedTopics: [],
     bannedTopics: [],
     results: [],
-    currentLP: INITIAL_LP,
-    baseLP: INITIAL_LP,
+    currentLP: FALLBACK_LP,
+    baseLP: FALLBACK_LP,
   });
+
+  // Sync LP into session once loaded
+  useEffect(() => {
+    if (lpLoaded) {
+      setSession((prev) => ({
+        ...prev,
+        currentLP: userLP,
+        baseLP: userLP,
+      }));
+    }
+  }, [lpLoaded, userLP]);
 
   const [currentFeedback, setCurrentFeedback] = useState<{
     correct: boolean | 'timeout';
@@ -148,8 +180,8 @@ export default function RankedModeClient() {
       selectedTopics,
       bannedTopics,
       results: [],
-      currentLP: INITIAL_LP,
-      baseLP: INITIAL_LP,
+      currentLP: userLP,
+      baseLP: userLP,
     }));
   };
 
@@ -204,6 +236,8 @@ export default function RankedModeClient() {
       setSession((prev) => {
         const finalSession = { ...prev, phase: 'summary' as RankedPhase };
         saveRankedSession(finalSession);
+        // Update local LP so next match starts from correct value
+        setUserLP(Math.max(0, finalSession.currentLP));
         return finalSession;
       });
     } else {
@@ -225,8 +259,8 @@ export default function RankedModeClient() {
       selectedTopics: [],
       bannedTopics: [],
       results: [],
-      currentLP: INITIAL_LP,
-      baseLP: INITIAL_LP,
+      currentLP: userLP,
+      baseLP: userLP,
     });
     setCurrentFeedback(null);
   };
@@ -253,7 +287,6 @@ export default function RankedModeClient() {
           <SummaryPhase session={session} onPlayAgain={playAgain} />
         )}
       </div>
-
       <Toast />
     </div>
   );

@@ -4,6 +4,7 @@ import { User, Star, Zap, Flame, Target, BookOpen, Trophy, Edit2, Settings, Mail
 import { createClient } from '@/lib/supabase/client';
 import Badge from '@/components/ui/Badge';
 import { useRouter } from 'next/navigation';
+import { useAuth } from '@/contexts/AuthContext';
 
 interface UserProfile {
   display_name: string;
@@ -278,12 +279,24 @@ function AccountDetailsModal({ profile, onClose }: AccountDetailsModalProps) {
 // ── Main Profile Page ─────────────────────────────────────────────────────────
 export default function ProfilePage() {
   const router = useRouter();
+  const { signOut, signOutGuest, isGuest, guestSession } = useAuth();
   const [profile, setProfile] = useState<UserProfile>(DEFAULT_PROFILE);
   const [mounted, setMounted] = useState(false);
   const [loading, setLoading] = useState(true);
   const [activeModal, setActiveModal] = useState<'edit' | 'settings' | 'account' | null>(null);
 
   const loadProfile = async () => {
+    // If guest, show guest name directly
+    if (isGuest && guestSession) {
+      setProfile({
+        ...DEFAULT_PROFILE,
+        display_name: guestSession.name,
+        auth_method: 'guest',
+      });
+      setLoading(false);
+      return;
+    }
+
     const supabase = createClient();
     if (!supabase) { setLoading(false); return; }
     const { data: { user } } = await supabase.auth.getUser();
@@ -307,7 +320,8 @@ export default function ProfilePage() {
   useEffect(() => {
     setMounted(true);
     loadProfile();
-  }, []);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isGuest, guestSession]);
 
   const handleSaveDisplayName = async (newName: string) => {
     const supabase = createClient();
@@ -323,11 +337,16 @@ export default function ProfilePage() {
   };
 
   const handleSignOut = async () => {
-    const supabase = createClient();
-    if (supabase) {
-      await supabase.auth.signOut();
+    try {
+      if (isGuest) {
+        signOutGuest();
+      } else {
+        await signOut();
+      }
+    } catch {
+      // fallback cleanup
+      localStorage.removeItem('gm_guest_session');
     }
-    localStorage.removeItem('gm_guest_session');
     router.push('/sign-up-login-screen');
   };
 
